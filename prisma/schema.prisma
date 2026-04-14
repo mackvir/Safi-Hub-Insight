@@ -1,0 +1,438 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dev.db"
+}
+
+// ============================================================================
+// USERS & AUTHENTICATION
+// ============================================================================
+
+model User {
+  id            Int     @id @default(autoincrement())
+  openId        String  @unique 
+  email         String? @unique
+  name          String?
+  loginMethod   String?
+  
+  // RBAC: "SUPER_ADMIN" | "ADMIN" | "ADF" | "VIEWER"
+  role          String  @default("VIEWER")
+  
+  // Metadata
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  lastSignedIn  DateTime @default(now())
+
+  // Relations
+  proposals     Proposal[]
+  approvedProposals Proposal[] @relation("approvalUser")
+  auditLogs     AuditLog[]
+  excelImports  ExcelImport[]
+  notifications Notification[]
+
+  @@index([openId])
+  @@index([role])
+}
+
+// ============================================================================
+// PRODUCTION CONTEXT - LINES & UNITS
+// ============================================================================
+
+model ProductionLine {
+  id            Int      @id @default(autoincrement())
+  name          String   @unique // e.g., "Sulfurique 3"
+  code          String   @unique // e.g., "PS3"
+  description   String?
+  isActive      Boolean  @default(true)
+  
+  // Metadata
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+// ============================================================================
+// PRODUCTION DATA - COUNTERS (ATOMIC, IMMUTABLE)
+// ============================================================================
+
+model Counter {
+  id            Int     @id @default(autoincrement())
+  
+  // Counter metadata
+  name          String  // e.g., "production_ps3", "soufre_entree"
+  description   String?
+  unit          String? // e.g., "T/j", "hours", "%"
+  
+  // Data context
+  line          String  // "PS3" or "PS4"
+  date          DateTime        // Date of the measurement
+  
+  // Immutable value
+  value         Float
+  
+  // Versioning & audit
+  version       Int     @default(1)
+  isActive      Boolean @default(true)
+  
+  // Metadata
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  
+  // Relations
+  auditLogs     AuditLog[]
+  materializedKpis MaterializedKPI[]
+
+  @@unique([name, line, date])
+  @@index([line])
+  @@index([date])
+  @@index([name])
+}
+
+// ============================================================================
+// KPI DEFINITIONS & VALUES
+// ============================================================================
+
+model KPIDefinition {
+  id            Int     @id @default(autoincrement())
+  
+  // KPI metadata
+  name          String  @unique // e.g., "TRG", "Consommation_Specifique"
+  description   String?
+  unit          String           // e.g., "%", "T/T", "kg/T"
+  
+  // Formula (MathJS-compatible)
+  formula       String                  // e.g., "production_realisee / production_nominale * 100"
+  
+  // Configuration
+  isActive      Boolean @default(true)
+  version       Int     @default(1)
+  
+  // Page association
+  pageId        Int?
+  page          DashboardPage? @relation(fields: [pageId], references: [id])
+  
+  // Visualization settings
+  visualizationType String  @default("CARD") // CARD, CHART, MODAL
+  chartType         String? // LINE, BAR, AREA, PIE
+
+  // Multi-Series Configuration
+  targetLines       String? // JSON array of line codes (default: all)
+  comparisonMode    String  @default("NONE") // NONE, LINES, METRICS
+  comparisonIds     String? // JSON array of target IDs (Line codes or KPI IDs)
+
+  // Dynamic Input Mappings (JSON: [{ alias: string, source: string }])
+  inputMappings String?
+  
+  // Thresholds for alerts
+  warningThreshold   Float?
+  criticalThreshold  Float?
+  
+  // Metadata
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  
+  // Relations
+  values        KPIValue[]
+  dependencies  KPIDependency[] @relation("kpiDependencies")
+  dependents    KPIDependency[] @relation("kpiDependents")
+  alerts        KPIAlert[]
+  auditLogs     AuditLog[]
+
+  @@index([isActive])
+}
+
+model DashboardPage {
+  id            Int      @id @default(autoincrement())
+  title         String
+  slug          String   @unique
+  icon          String?  // Lucide icon name
+  order         Int      @default(0)
+  isActive      Boolean  @default(true)
+  
+  kpis          KPIDefinition[]
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+model ExcelColumnMapping {
+  id            Int      @id @default(autoincrement())
+  excelHeader   String   @unique
+  counterName   String
+  description   String?
+  isActive      Boolean  @default(true)
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+model KPIValue {
+  id            Int     @id @default(autoincrement())
+  
+  // Reference to KPI definition
+  kpiId         Int
+  kpi           KPIDefinition @relation(fields: [kpiId], references: [id], onDelete: Cascade)
+  
+  // Data context
+  line          String
+  date          DateTime
+  
+  // Calculated value
+  value         Float
+  
+  // Calculation metadata
+  formula       String              // Formula used for calculation
+  formulaVersion Int    @default(1)
+  
+  // Metadata
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  
+  // Relations
+  auditLogs     AuditLog[]
+
+  @@unique([kpiId, line, date])
+  @@index([kpiId])
+  @@index([line])
+  @@index([date])
+}
+
+// KPI Dependency Graph (for circular dependency detection)
+model KPIDependency {
+  id            Int     @id @default(autoincrement())
+  
+  kpiId         Int
+  kpi           KPIDefinition @relation("kpiDependencies", fields: [kpiId], references: [id], onDelete: Cascade)
+  
+  dependsOnId   Int
+  dependsOn     KPIDefinition @relation("kpiDependents", fields: [dependsOnId], references: [id], onDelete: Cascade)
+
+  @@unique([kpiId, dependsOnId])
+  @@index([kpiId])
+  @@index([dependsOnId])
+}
+
+// ============================================================================
+// GOVERNANCE - PROPOSALS & APPROVALS
+// ============================================================================
+
+model Proposal {
+  id            Int     @id @default(autoincrement())
+  
+  // Proposal metadata
+  title         String
+  description   String?
+  
+  // Type: "KPI_MODIFICATION" | "DATA_CORRECTION" | "THRESHOLD_CHANGE"
+  type          String
+  
+  // Proposer (ADF)
+  proposerId    Int
+  proposer      User    @relation(fields: [proposerId], references: [id], onDelete: Restrict)
+  
+  // Status: "PENDING" | "APPROVED" | "REJECTED"
+  status        String @default("PENDING")
+  
+  // Approval
+  approvedById  Int?
+  approvedBy    User?   @relation("approvalUser", fields: [approvedById], references: [id], onDelete: SetNull)
+  approvalDate  DateTime?
+  rejectionReason String?
+  
+  // Payload (JSON string)
+  payload       String
+  
+  // Simulation results (JSON string)
+  simulationResults String?
+  
+  // Metadata
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  
+  // Relations
+  auditLogs     AuditLog[]
+
+  @@index([proposerId])
+  @@index([status])
+  @@index([type])
+  @@index([createdAt])
+}
+
+// ============================================================================
+// AUDIT & COMPLIANCE
+// ============================================================================
+
+model AuditLog {
+  id            Int     @id @default(autoincrement())
+  
+  // Action: "CREATE" | "UPDATE" | "DELETE" | "APPROVE" | "REJECT" | "IMPORT" | "EXPORT"
+  action        String
+  entityType    String  // "Counter", "KPI", "Proposal", etc.
+  entityId      Int
+  
+  // User who performed the action
+  userId        Int
+  user          User    @relation(fields: [userId], references: [id], onDelete: Restrict)
+  
+  // Before & after values (JSON)
+  before        String?
+  after         String?
+  
+  // Additional context
+  description   String?
+  ipAddress     String?
+  
+  // Relations to specific entities
+  counterId     Int?
+  counter       Counter? @relation(fields: [counterId], references: [id], onDelete: SetNull)
+  
+  kpiId         Int?
+  kpi           KPIDefinition? @relation(fields: [kpiId], references: [id], onDelete: SetNull)
+  
+  proposalId    Int?
+  proposal      Proposal? @relation(fields: [proposalId], references: [id], onDelete: SetNull)
+  
+  kpiValueId    Int?
+  kpiValue      KPIValue? @relation(fields: [kpiValueId], references: [id], onDelete: SetNull)
+  
+  // Metadata
+  createdAt     DateTime @default(now())
+
+  @@index([userId])
+  @@index([action])
+  @@index([entityType])
+  @@index([createdAt])
+}
+
+// ============================================================================
+// EXCEL IMPORTS & FILE STORAGE
+// ============================================================================
+
+model ExcelImport {
+  id            Int     @id @default(autoincrement())
+  
+  // File metadata
+  fileName      String
+  fileKey       String
+  fileUrl       String
+  fileMimeType  String?
+  fileSize      Int
+  
+  // Uploader
+  uploadedById  Int
+  uploadedBy    User    @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+  
+  // Status: "PENDING" | "PROCESSING" | "COMPLETED" | "FAILED"
+  status        String @default("PENDING")
+  
+  // Import metadata
+  dateRange     String? // e.g., "2024-01-01 to 2024-01-31"
+  recordsCount  Int?
+  
+  // Error handling
+  errorMessage  String?
+  
+  // Reprocessing
+  canReprocess  Boolean @default(true)
+  reprocessedAt DateTime?
+  
+  // Metadata
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([uploadedById])
+  @@index([status])
+  @@index([createdAt])
+}
+
+// ============================================================================
+// ALERTS & NOTIFICATIONS
+// ============================================================================
+
+model KPIAlert {
+  id            Int     @id @default(autoincrement())
+  
+  // Alert metadata
+  kpiId         Int
+  kpi           KPIDefinition @relation(fields: [kpiId], references: [id], onDelete: Cascade)
+  
+  // Alert trigger
+  line          String
+  date          DateTime
+  value         Float
+  
+  // Alert level: "WARNING" | "CRITICAL"
+  level         String
+  threshold     Float
+  
+  // Status
+  isResolved    Boolean @default(false)
+  resolvedAt    DateTime?
+  
+  // Metadata
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([kpiId])
+  @@index([line])
+  @@index([date])
+  @@index([isResolved])
+}
+
+model Notification {
+  id            Int     @id @default(autoincrement())
+  
+  // Recipient
+  userId        Int
+  user          User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Notification content
+  title         String
+  content       String
+  type          String // NotificationType
+  
+  // Related entity
+  relatedId     Int?    // ID of the related entity (Proposal, Alert, etc.)
+  relatedType   String?
+  
+  // Status
+  isRead        Boolean @default(false)
+  readAt        DateTime?
+  
+  // Metadata
+  createdAt     DateTime @default(now())
+
+  @@index([userId])
+  @@index([isRead])
+  @@index([createdAt])
+}
+
+// ============================================================================
+// MATERIALIZED KPI (PERFORMANCE CACHE)
+// ============================================================================
+
+model MaterializedKPI {
+  id            Int     @id @default(autoincrement())
+  
+  // Reference
+  kpiId         Int
+  counter       Counter @relation(fields: [kpiId], references: [id], onDelete: Cascade)
+  line          String
+  date          DateTime
+  
+  // Cached value
+  value         Float
+  
+  // Cache metadata
+  calculatedAt  DateTime @default(now())
+  expiresAt     DateTime  // TTL for cache invalidation
+
+  @@unique([kpiId, line, date])
+  @@index([kpiId])
+  @@index([expiresAt])
+}
